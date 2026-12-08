@@ -49,11 +49,21 @@ public class UserService(AppDbContext dbContext) : IUserService
     public async Task<PaginatedResponse<UserDto>> GetAllAsync(
         int pageNumber,
         int pageSize,
-        bool includeInactive)
+        bool includeInactive,
+        string? search)
     {
         var query = dbContext.Users
             .AsNoTracking()
             .AsQueryable();
+
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            search = search.Trim();
+
+            query = query.Where(user =>
+                user.FullName.Contains(search)
+                || user.StudentId.Contains(search));
+        }
 
         if (!includeInactive)
         {

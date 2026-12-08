@@ -17,7 +17,8 @@ namespace ResourceBookingSystem.WebApp.UserDomain.ServiceInterfaces
         Task<PaginatedResponse<UserDto>> GetAllAsync(
             int pageNumber,
             int pageSize,
-            bool includeInactive);
+            bool includeInactive,
+            string? search);
 
         Task<UserDto?> DeactivateAsync(Guid userId);
 
