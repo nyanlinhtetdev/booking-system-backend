@@ -27,6 +27,7 @@ namespace ResourceBookingSystem.WebApp.Auth.Services
                 Email = registerRequestDto.Email,
                 StudentId = registerRequestDto.StudentId,
                 ContactNumber = registerRequestDto.ContactNumber,
+                Role = "Student",
                 IsActive = true
             };
 

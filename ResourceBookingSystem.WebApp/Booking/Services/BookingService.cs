@@ -235,12 +235,37 @@ namespace ResourceBookingSystem.WebApp.Booking.Services
                 upcoming == true? BookingPeriod.Upcoming : BookingPeriod.History);
         }
 
-        public Task<PaginatedResponse<BookingResponseDto>> GetAllBookingsAsync(
+        public async Task<PaginatedResponse<BookingResponseDto>> GetAllBookingsAsync(
             int pageNumber,
-            int pageSize)
+            int pageSize,
+            string? studentId)
         {
-            return GetBookingsAsync(
-                null,
+            Guid? searchedStudentId = null;
+
+            if (!string.IsNullOrWhiteSpace(studentId))
+            {
+                var searchedUserId = await dbContext.Users
+                    .Where(user => user.StudentId == studentId)
+                    .Select(user => (Guid?)user.UserId)
+                    .FirstOrDefaultAsync();
+
+                if (searchedUserId is null)
+                {
+                    return new PaginatedResponse<BookingResponseDto>
+                    {
+                        Items = [],
+                        PageNumber = pageNumber,
+                        PageSize = pageSize,
+                        TotalRecords = 0,
+                        TotalPages = 0
+                    };
+                }
+
+                searchedStudentId = searchedUserId;
+            }
+
+            return await GetBookingsAsync(
+                searchedStudentId,
                 pageNumber,
                 pageSize,
                 BookingPeriod.All,

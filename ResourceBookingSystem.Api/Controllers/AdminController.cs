@@ -1,6 +1,8 @@
 ﻿using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using ResourceBookingSystem.Database.AppDbContextModels;
 using ResourceBookingSystem.WebApp.AuditLog.DTOs;
 using ResourceBookingSystem.WebApp.AuditLog.ServiceInterfaces;
 using ResourceBookingSystem.WebApp.UserDomain.DTOs;
@@ -22,13 +24,15 @@ namespace ResourceBookingSystem.API.Controllers
         IResourceCategoryService resourceCategoryService,
         IBookingService bookingService,
         IUserService userService,
-        IAuditLogService auditLogService) : ControllerBase
+        IAuditLogService auditLogService,
+        AppDbContext dbContext) : ControllerBase
     {
         [HttpGet("users")]
         public async Task<IActionResult> GetUsers(
             [FromQuery] int pageNumber = 1,
             [FromQuery] int pageSize = 20,
-            [FromQuery] bool includeInactive = true)
+            [FromQuery] bool includeInactive = true,
+            [FromQuery] string? search = null)
         {
             if (!IsValidPagination(pageNumber, pageSize))
             {
@@ -38,7 +42,8 @@ namespace ResourceBookingSystem.API.Controllers
             var users = await userService.GetAllAsync(
                 pageNumber,
                 pageSize,
-                includeInactive);
+                includeInactive,
+                search);
 
             return Ok(users);
         }
@@ -59,20 +64,30 @@ namespace ResourceBookingSystem.API.Controllers
                     detail: "You cannot deactivate your own account.");
             }
 
-            var user = await userService.DeactivateAsync(id);
+            var user = await ExecuteInTransactionAsync(async () =>
+            {
+                var result = await userService.DeactivateAsync(id);
+
+                if (result is null)
+                {
+                    return null;
+                }
+
+                await RecordAuditAsync(
+                    actorUserId,
+                    "UserDeactivated",
+                    "User",
+                    result.UserId,
+                    new { IsActive = true },
+                    new { IsActive = false });
+
+                return result;
+            });
 
             if (user is null)
             {
                 return NotFound();
             }
-
-            await RecordAuditAsync(
-                actorUserId,
-                "UserDeactivated",
-                "User",
-                user.UserId,
-                new { IsActive = true },
-                new { IsActive = false });
 
             return Ok(user);
         }
@@ -85,20 +100,30 @@ namespace ResourceBookingSystem.API.Controllers
                 return Unauthorized();
             }
 
-            var user = await userService.ReactivateAsync(id);
+            var user = await ExecuteInTransactionAsync(async () =>
+            {
+                var result = await userService.ReactivateAsync(id);
+
+                if (result is null)
+                {
+                    return null;
+                }
+
+                await RecordAuditAsync(
+                    actorUserId,
+                    "UserReactivated",
+                    "User",
+                    result.UserId,
+                    new { IsActive = false },
+                    new { IsActive = true });
+
+                return result;
+            });
 
             if (user is null)
             {
                 return NotFound();
             }
-
-            await RecordAuditAsync(
-                actorUserId,
-                "UserReactivated",
-                "User",
-                user.UserId,
-                new { IsActive = false },
-                new { IsActive = true });
 
             return Ok(user);
         }
@@ -112,7 +137,25 @@ namespace ResourceBookingSystem.API.Controllers
                 return Unauthorized();
             }
 
-            var user = await userService.CreateAdminAsync(request);
+            var user = await ExecuteInTransactionAsync(async () =>
+            {
+                var result = await userService.CreateAdminAsync(request);
+
+                if (result is null)
+                {
+                    return null;
+                }
+
+                await RecordAuditAsync(
+                    actorUserId,
+                    "AdminCreated",
+                    "User",
+                    result.UserId,
+                    null,
+                    result);
+
+                return result;
+            });
 
             if (user is null)
             {
@@ -121,14 +164,6 @@ namespace ResourceBookingSystem.API.Controllers
                     title: "Email already exists",
                     detail: "A user with this email already exists.");
             }
-
-            await RecordAuditAsync(
-                actorUserId,
-                "AdminCreated",
-                "User",
-                user.UserId,
-                null,
-                user);
 
             return Ok(user);
         }
@@ -154,7 +189,8 @@ namespace ResourceBookingSystem.API.Controllers
         [HttpGet("bookings")]
         public async Task<IActionResult> GetAllBookings(
             [FromQuery] int pageNumber = 1,
-            [FromQuery] int pageSize = 10)
+            [FromQuery] int pageSize = 10,
+            [FromQuery] string? studentId = null)
         {
             if (!IsValidPagination(pageNumber, pageSize))
             {
@@ -166,7 +202,8 @@ namespace ResourceBookingSystem.API.Controllers
 
             var bookings = await bookingService.GetAllBookingsAsync(
                 pageNumber,
-                pageSize);
+                pageSize,
+                studentId);
 
             return Ok(bookings);
         }
@@ -189,29 +226,39 @@ namespace ResourceBookingSystem.API.Controllers
                 return Unauthorized();
             }
 
-            var booking = await bookingService.GetByIdForAdminAsync(id);
-            var cancelled = await bookingService.CancelBookingByAdminAsync(id);
+            var result = await ExecuteInTransactionAsync(async () =>
+            {
+                var booking = await bookingService.GetByIdForAdminAsync(id);
+                var cancelled = await bookingService.CancelBookingByAdminAsync(id);
 
-            if (!cancelled)
+                if (!cancelled)
+                {
+                    return (Cancelled: false, Booking: booking);
+                }
+
+                await RecordAuditAsync(
+                    actorUserId,
+                    "AdminCancelledBooking",
+                    "Booking",
+                    id,
+                    booking,
+                    booking is null ? null : new
+                    {
+                        booking.BookingId,
+                        booking.UserId,
+                        booking.ResourceId,
+                        Status = "Cancelled",
+                        booking.StartDatetime,
+                        booking.EndDatetime
+                    });
+
+                return (Cancelled: true, Booking: booking);
+            });
+
+            if (!result.Cancelled)
             {
                 return NotFound();
             }
-
-            await RecordAuditAsync(
-                actorUserId,
-                "AdminCancelledBooking",
-                "Booking",
-                id,
-                booking,
-                booking is null ? null : new
-                {
-                    booking.BookingId,
-                    booking.UserId,
-                    booking.ResourceId,
-                    Status = "Cancelled",
-                    booking.StartDatetime,
-                    booking.EndDatetime
-                });
 
             return NoContent();
         }
@@ -225,18 +272,26 @@ namespace ResourceBookingSystem.API.Controllers
                 return Unauthorized();
             }
 
-            var result = await resourceCategoryService.CreateAsync(request);
+            var result = await ExecuteInTransactionAsync(async () =>
+            {
+                var mutation = await resourceCategoryService.CreateAsync(request);
+
+                if (mutation.Status == ResourceCategoryMutationStatus.Success)
+                {
+                    await RecordAuditAsync(
+                        actorUserId,
+                        "ResourceCategoryCreated",
+                        "ResourceCategory",
+                        mutation.Category!.ResourceCategoryId,
+                        null,
+                        mutation.Category);
+                }
+
+                return mutation;
+            });
 
             if (result.Status == ResourceCategoryMutationStatus.Success)
             {
-                await RecordAuditAsync(
-                    actorUserId,
-                    "ResourceCategoryCreated",
-                    "ResourceCategory",
-                    result.Category!.ResourceCategoryId,
-                    null,
-                    result.Category);
-
                 return Created("/api/resource-categories", result.Category);
             }
 
@@ -258,18 +313,26 @@ namespace ResourceBookingSystem.API.Controllers
                 return Unauthorized();
             }
 
-            var result = await resourceCategoryService.UpdateAsync(id, request);
+            var result = await ExecuteInTransactionAsync(async () =>
+            {
+                var mutation = await resourceCategoryService.UpdateAsync(id, request);
+
+                if (mutation.Status == ResourceCategoryMutationStatus.Success)
+                {
+                    await RecordAuditAsync(
+                        actorUserId,
+                        "ResourceCategoryUpdated",
+                        "ResourceCategory",
+                        id,
+                        mutation.OldCategory,
+                        mutation.Category);
+                }
+
+                return mutation;
+            });
 
             if (result.Status == ResourceCategoryMutationStatus.Success)
             {
-                await RecordAuditAsync(
-                    actorUserId,
-                    "ResourceCategoryUpdated",
-                    "ResourceCategory",
-                    id,
-                    result.OldCategory,
-                    result.Category);
-
                 return Ok(result.Category);
             }
 
@@ -292,18 +355,26 @@ namespace ResourceBookingSystem.API.Controllers
                 return Unauthorized();
             }
 
-            var result = await resourceCategoryService.DeleteAsync(id);
+            var result = await ExecuteInTransactionAsync(async () =>
+            {
+                var mutation = await resourceCategoryService.DeleteAsync(id);
+
+                if (mutation.Status == ResourceCategoryMutationStatus.Success)
+                {
+                    await RecordAuditAsync(
+                        actorUserId,
+                        "ResourceCategoryDeleted",
+                        "ResourceCategory",
+                        id,
+                        null,
+                        null);
+                }
+
+                return mutation;
+            });
 
             if (result.Status == ResourceCategoryMutationStatus.Success)
             {
-                await RecordAuditAsync(
-                    actorUserId,
-                    "ResourceCategoryDeleted",
-                    "ResourceCategory",
-                    id,
-                    null,
-                    null);
-
                 return NoContent();
             }
 
@@ -333,20 +404,30 @@ namespace ResourceBookingSystem.API.Controllers
                 return BadRequest("The resource category does not exist.");
             }
 
-            var resource = await resourceService.CreateAsync(request);
+            var resource = await ExecuteInTransactionAsync(async () =>
+            {
+                var result = await resourceService.CreateAsync(request);
+
+                if (result is null)
+                {
+                    return null;
+                }
+
+                await RecordAuditAsync(
+                    actorUserId,
+                    "ResourceCreated",
+                    "Resource",
+                    result.ResourceId,
+                    null,
+                    result);
+
+                return result;
+            });
 
             if (resource is null)
             {
                 return NotFound();
             }
-
-            await RecordAuditAsync(
-                actorUserId,
-                "ResourceCreated",
-                "Resource",
-                resource.ResourceId,
-                null,
-                resource);
 
             return Created($"/api/resources/{resource.ResourceId}", resource);
         }
@@ -367,20 +448,30 @@ namespace ResourceBookingSystem.API.Controllers
                 return BadRequest("The resource category does not exist.");
             }
 
-            var result = await resourceService.UpdateAsync(id, request);
+            var result = await ExecuteInTransactionAsync(async () =>
+            {
+                var mutation = await resourceService.UpdateAsync(id, request);
+
+                if (mutation is null)
+                {
+                    return null;
+                }
+
+                await RecordAuditAsync(
+                    actorUserId,
+                    "ResourceUpdated",
+                    "Resource",
+                    mutation.NewValue.ResourceId,
+                    mutation.OldValue,
+                    mutation.NewValue);
+
+                return mutation;
+            });
 
             if (result is null)
             {
                 return NotFound();
             }
-
-            await RecordAuditAsync(
-                actorUserId,
-                "ResourceUpdated",
-                "Resource",
-                result.NewValue.ResourceId,
-                result.OldValue,
-                result.NewValue);
 
             return Ok(result.NewValue);
         }
@@ -401,22 +492,32 @@ namespace ResourceBookingSystem.API.Controllers
                 return BadRequest("Status must be Active or Inactive.");
             }
 
-            var resource = await resourceService.UpdateStatusAsync(
-                id,
-                request.Status);
+            var resource = await ExecuteInTransactionAsync(async () =>
+            {
+                var result = await resourceService.UpdateStatusAsync(
+                    id,
+                    request.Status);
+
+                if (result is null)
+                {
+                    return null;
+                }
+
+                await RecordAuditAsync(
+                    actorUserId,
+                    "ResourceStatusUpdated",
+                    "Resource",
+                    result.ResourceId,
+                    null,
+                    new { result.Status });
+
+                return result;
+            });
 
             if (resource is null)
             {
                 return NotFound();
             }
-
-            await RecordAuditAsync(
-                actorUserId,
-                "ResourceStatusUpdated",
-                "Resource",
-                resource.ResourceId,
-                null,
-                new { resource.Status });
 
             return Ok(resource);
         }
@@ -439,6 +540,25 @@ namespace ResourceBookingSystem.API.Controllers
                 HttpContext.Connection.RemoteIpAddress?.ToString(),
                 Request.Headers.UserAgent.ToString(),
                 HttpContext.TraceIdentifier));
+        }
+
+        private async Task<T> ExecuteInTransactionAsync<T>(
+            Func<Task<T>> operation)
+        {
+            await using var transaction =
+                await dbContext.Database.BeginTransactionAsync();
+
+            try
+            {
+                var result = await operation();
+                await transaction.CommitAsync();
+                return result;
+            }
+            catch
+            {
+                await transaction.RollbackAsync();
+                throw;
+            }
         }
 
         private bool TryGetCurrentUserId(out Guid userId)

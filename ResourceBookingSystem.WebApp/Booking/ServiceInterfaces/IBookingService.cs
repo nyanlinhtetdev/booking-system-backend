@@ -17,7 +17,8 @@ public interface IBookingService
 
     Task<PaginatedResponse<BookingResponseDto>> GetAllBookingsAsync(
         int pageNumber,
-        int pageSize);
+        int pageSize,
+        string? studentId);
 
     Task<BookingResponseDto?> GetByIdForAdminAsync(Guid bookingId);
 
